@@ -140,6 +140,7 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
 .cook-status { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; min-height: 28px; }
 .pill { font-size: .78rem; padding: .15rem .55rem; border-radius: 999px; background: #efe6da; color: #5d5148; }
 .pill.live { background: #dff3e6; color: var(--good); font-weight: 600; }
+.pill.warn { background: #fbe3d6; color: #9a3412; font-weight: 600; }
 .heard { font-size: .82rem; color: var(--muted); font-style: italic; }
 .cook-card { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 2px 12px rgba(60,40,20,.08); padding: 1.1rem 1.2rem; margin: .6rem 0; display: flex; flex-direction: column; }
 .c-label { font-weight: 700; color: var(--accent); margin: 0 0 .4rem; font-size: 1rem; }
@@ -991,6 +992,11 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     if (/^(say that again|say it again|what was that|pardon|sorry what|come again|repeat (the )?last sentence|repeat (that )?sentence|last sentence again|repeat the sentence)$/.test(t)) return { cmd: 'sentence' };
     if (/^(repeat (the )?(last |this |whole )?section|repeat section|section again|read (the )?section again)$/.test(t)) return { cmd: 'section' };
     if (/^(repeat|repeat that|repeat step|repeat (the|this) step|again|read (it|that|the step) again|one more time|repeat it)$/.test(t)) return { cmd: 'repeat' };
+    if (/^((go |take me |get me )?(back )?(to )?(the )?(main menu|home( screen| page)?|menu|recipe list|all (the )?recipes|my recipes|recipes)|go home|main menu please|exit to (the )?(main )?menu)$/.test(t)) return { cmd: 'home' };
+    if (/^((turn |switch )?(the )?music on|(turn |switch )on (the )?music|play (some )?(background )?music|start (the )?music|background music( on)?|music please|some music)$/.test(t)) return { cmd: 'music', arg: 'on' };
+    if (/^((turn |switch )?(the )?music off|(turn |switch )off (the )?music|stop (the )?music|no music|music off please|kill the music|pause (the )?music)$/.test(t)) return { cmd: 'music', arg: 'off' };
+    if (/^((turn )?(the )?music (down|quieter|softer|lower)|quieter( music)?|(make the )?music quieter|turn down (the )?music|lower (the )?music|softer music)$/.test(t)) return { cmd: 'music', arg: 'down' };
+    if (/^((turn )?(the )?music (up|louder|higher)|louder( music)?|(make the )?music louder|turn up (the )?music|raise (the )?music)$/.test(t)) return { cmd: 'music', arg: 'up' };
     if (/^(stop cooking|finish cooking|exit cooking|end cooking|close cooking|im finished cooking|quit cooking)$/.test(t)) return { cmd: 'exit' };
     if (/^(pause|stop|hold on|hang on|wait|wait a (sec|second|minute|moment)|hold it|one (sec|second|moment)|just a (sec|second|minute|moment)|shh|quiet|stop talking|be quiet)$/.test(t)) return { cmd: 'pause' };
     if (/^(continue|carry on|go on|resume|keep going|go ahead|play|unpause|im back|ok continue)$/.test(t)) return { cmd: 'continue' };
@@ -1004,9 +1010,13 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     return null;
   }
   /* Speech recognition can hear the phone talking. A phrase that is just words from what was being said is ignored. */
+  /* A short command (one or two words, such as "next" or "boring mode") is never treated as an echo: the recipe text often
+     contains those very words ("Say next when you are ready"), and treating them as an echo made the app ignore the user.
+     The phone hearing itself comes through as longer runs of the recipe's words, which this still catches. */
   function isEcho(heard, spoken) {
     var h = clean(heard).split(' ').filter(Boolean), s = ' ' + clean(spoken) + ' ';
     if (!h.length || !spoken) return false;
+    if (h.length <= 2) return false;
     var phrase = ' ' + h.join(' ') + ' ';
     return s.indexOf(phrase) >= 0;
   }
@@ -1167,7 +1177,7 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     });
   };
   Session.prototype.where = function () { this.aside([{ text: 'You are on ' + this.step().label.replace(/ · /g, ', ') + '.', essential: false }]); };
-  Session.prototype.help = function () { this.aside([{ text: 'You can say next, done, pause, continue, repeat, say that again, repeat last section, repeat the last two minutes, how much cream, add cream to my shopping list, boring mode, or chef\'s mode.', essential: false }]); };
+  Session.prototype.help = function () { this.aside([{ text: 'You can say next, done, pause, continue, repeat, say that again, repeat last section, repeat the last two minutes, how much cream, add cream to my shopping list, boring mode, chef\'s mode, music on, music off, quieter music, or main menu.', essential: false }]); };
   /* Handle a heard phrase. Returns the command, or null if it was not one. */
   Session.prototype.hear = function (text) {
     if ((this.status === 'speaking' || this.status === 'aside') && this.speakingText && isEcho(text, this.speakingText)) return null;
@@ -1193,6 +1203,8 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
       case 'where': this.where(); break;
       case 'help': this.help(); break;
       case 'exit': this.pause(); if (this.o.onExit) this.o.onExit(); break;
+      case 'home': this.pause(); if (this.o.onHome) this.o.onHome(); else if (this.o.onExit) this.o.onExit(); break;
+      case 'music': if (this.o.onMusic) this.o.onMusic(c.arg); break;
     }
     return c;
   };
@@ -1630,43 +1642,140 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     }
   };
 
-  /* ---------- listening for commands ---------- */
+  /* ---------- listening for commands ----------
+     One recogniser at a time. Phones end a listening session after a pause, after sound plays, or when another app
+     (a phone call, a voice app) takes the microphone, so it is started again, but only once the old one has ended.
+     States sent to onState: starting, listening, hearing, restarting, busy, needtap, blocked, failed, off. */
   function canListen() { return !!(root.SpeechRecognition || root.webkitSpeechRecognition); }
-  function Listener(opts) { this.o = opts; this.on = false; this.rec = null; this.fails = 0; this.handled = {}; }
+  var ERR_TEXT = { 'audio-capture': 'the microphone is busy or not available', 'network': 'speech recognition needs the internet', 'no-speech': 'nothing heard', 'aborted': 'stopped', 'not-allowed': 'the microphone is not allowed', 'service-not-allowed': 'speech recognition is not allowed', 'language-not-supported': 'this language is not supported' };
+  function Listener(opts) {
+    this.o = opts || {}; this.on = false; this.rec = null; this.alive = false; this.fails = 0; this.everWorked = false;
+    this.timer = null; this.watch = null; this.settle = null; this.used = {}; this.lastError = ''; this.state = 'off';
+    var self = this;
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', function () {
+      if (!self.on) return;
+      if (document.visibilityState === 'hidden') self.halt();
+      else if (!self.alive && !self.timer) self.later(200);
+    });
+  }
+  Listener.prototype.set = function (st, why) { this.state = st; if (why !== undefined) this.lastError = why; if (this.o.onState) this.o.onState(st, this.lastError); };
   Listener.prototype.start = function () {
-    if (this.on) return; this.on = true; this.fails = 0; this.spin();
+    if (this.on && (this.alive || this.timer)) return; // already listening or about to: never a second recogniser
+    this.on = true; this.fails = 0; this.lastError = ''; this.set('starting', ''); this.spin();
+  };
+  Listener.prototype.later = function (ms) {
+    var self = this; clearTimeout(this.timer);
+    this.timer = setTimeout(function () { self.timer = null; if (self.on && !self.alive) self.spin(); }, ms);
+  };
+  /* End the current recogniser without turning listening off (page hidden, or a stuck one). */
+  Listener.prototype.halt = function () {
+    var r = this.rec; this.rec = null; this.alive = false; clearTimeout(this.watch); clearTimeout(this.settle); clearTimeout(this.calm); clearTimeout(this.timer); this.timer = null;
+    if (r) { r.onstart = r.onresult = r.onerror = r.onend = r.onaudiostart = r.onspeechstart = r.onspeechend = null; try { r.abort(); } catch (e) {} }
   };
   Listener.prototype.spin = function () {
     var self = this, R = root.SpeechRecognition || root.webkitSpeechRecognition;
-    if (!R || !this.on) return;
-    var rec = new R(); this.rec = rec; this.handled = {};
+    if (!R || !this.on || this.alive) return;
+    if (this.rec) this.halt();
+    var rec = new R(); this.rec = rec; this.alive = true; this.used = {}; var began = 0, gotResult = false, erred = false;
     rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
-    rec.lang = this.o.lang || (navigator.language && /^en/i.test(navigator.language) ? navigator.language : 'en-NZ');
-    rec.onstart = function () { if (self.o.onState) self.o.onState('listening'); };
+    rec.lang = this.o.lang || (typeof navigator !== 'undefined' && navigator.language && /^en/i.test(navigator.language) ? navigator.language : 'en-NZ');
+    function mine() { return self.rec === rec; }
+    rec.onstart = function () { if (!mine()) return; clearTimeout(self.watch); began = Date.now(); self.everWorked = true; self.set('listening'); };
+    rec.onspeechstart = function () { if (mine() && self.state === 'listening') self.set('hearing'); };
+    rec.onspeechend = function () { if (mine() && self.state === 'hearing') self.set('listening'); };
+    /* Each result is acted on once. Text already used is remembered by length, so an iPhone that keeps adding to one
+       result (and rarely marks it final) still gets each new command, and nothing is acted on twice. */
     rec.onresult = function (ev) {
+      if (!mine()) return;
+      gotResult = true; self.fails = 0; self.lastError = ''; if (self.state !== 'hearing') self.set('hearing', '');
+      clearTimeout(self.calm); self.calm = setTimeout(function () { if (mine() && self.state === 'hearing') self.set('listening'); }, 1500);
+      clearTimeout(self.settle);
       for (var i = ev.resultIndex; i < ev.results.length; i++) {
-        var r = ev.results[i], text = r[0] && r[0].transcript || '';
-        if (self.handled[i]) continue;
+        var r = ev.results[i], full = (r[0] && r[0].transcript) || '', used = self.used[i] || 0, text = full.slice(used).trim();
+        if (!text) continue;
         if (self.o.onHeard) self.o.onHeard(text, r.isFinal);
-        if (r.isFinal) { self.handled[i] = 1; self.o.onPhrase(text); }
-        else if (self.o.quick && self.o.quick(text)) { self.handled[i] = 1; } // a clear short command acts before the phone finishes the sentence
+        if (r.isFinal) { self.used[i] = full.length; self.o.onPhrase(text); }
+        else if (self.o.quick && self.o.quick(text)) self.used[i] = full.length; // a clear short command acts before the phone finishes
+        else (function (idx, fullNow, t) {
+          // Safari often never marks a result final while it keeps listening: act once the words stop changing.
+          self.settle = setTimeout(function () {
+            if (!mine()) return;
+            var cur = ev.results[idx] && ev.results[idx][0] ? ev.results[idx][0].transcript : fullNow;
+            if (cur === fullNow && (self.used[idx] || 0) < fullNow.length) { self.used[idx] = fullNow.length; self.o.onPhrase(t); }
+          }, 1100);
+        })(i, full, text);
       }
-      self.fails = 0;
     };
     rec.onerror = function (e) {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { self.on = false; if (self.o.onState) self.o.onState('blocked', e.error); return; }
-      if (e.error !== 'no-speech' && e.error !== 'aborted') self.fails++;
+      if (!mine()) return;
+      var code = e && e.error || 'error';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        // Before it ever worked this is the permission. After, iPhone sometimes wants a tap to start the mic again.
+        self.on = false; self.halt(); self.set(self.everWorked ? 'needtap' : 'blocked', ERR_TEXT[code]); return;
+      }
+      if (code === 'no-speech' || code === 'aborted') return;
+      erred = true; self.fails++; self.lastError = ERR_TEXT[code] || code;
+      if (code === 'audio-capture') self.set('busy', self.lastError);
     };
     rec.onend = function () {
-      if (self.rec !== rec) return;
-      if (!self.on) { if (self.o.onState) self.o.onState('off'); return; }
-      if (self.fails > 6) { self.on = false; if (self.o.onState) self.o.onState('failed'); return; }
-      if (self.o.onState) self.o.onState('restarting');
-      setTimeout(function () { if (self.on && self.rec === rec) self.spin(); }, self.fails ? 800 : 150); // phones stop listening after a pause; start again
+      if (!mine()) return;
+      clearTimeout(self.watch); self.alive = false; self.rec = null;
+      if (!self.on) { self.set('off'); return; }
+      if (began && !erred && (gotResult || Date.now() - began > 4000)) { self.fails = 0; self.lastError = ''; } // it was working: start fresh
+      else if (!began) self.fails++; // ended without ever starting
+      if (self.fails >= 12) { self.on = false; self.set('failed', self.lastError || 'the phone kept stopping the microphone'); return; }
+      if (self.state !== 'busy') self.set('restarting');
+      self.later(self.fails ? Math.min(6000, 400 * Math.pow(1.6, self.fails)) : 250); // wait a little longer after each failure
     };
-    try { rec.start(); } catch (e) { this.fails++; setTimeout(function () { if (self.on) self.spin(); }, 1000); }
+    // A recogniser that never reports starting is stuck: drop it and try again.
+    this.watch = setTimeout(function () { if (mine() && !began) { self.halt(); self.fails++; self.lastError = self.lastError || 'the microphone did not start'; if (self.fails >= 12) { self.on = false; self.set('failed', self.lastError); } else self.later(800); } }, 6000);
+    try { rec.start(); }
+    catch (e) { this.halt(); this.fails++; this.lastError = (e && e.message) || 'could not start'; if (this.fails >= 12) { this.on = false; this.set('failed', this.lastError); } else this.later(1000); }
   };
-  Listener.prototype.stop = function () { this.on = false; var r = this.rec; this.rec = null; if (r) { try { r.abort(); } catch (e) {} } if (this.o.onState) this.o.onState('off'); };
+  Listener.prototype.stop = function () { this.on = false; this.halt(); this.set('off', ''); };
+
+  /* ---------- quiet background music, made in the browser (no recordings) ----------
+     A slow, soft chord loop. It dips while the voice speaks. Needs one tap first on iPhone (Start cooking is that tap). */
+  function Music() { this.ctx = null; this.out = null; this.on = false; this.level = 0.5; this.ducked = false; this.timer = null; this.bar = 0; }
+  Music.prototype.prime = function () {
+    var AC = root.AudioContext || root.webkitAudioContext; if (!AC) return false;
+    try {
+      if (!this.ctx) {
+        var c = this.ctx = new AC(); this.out = c.createGain(); this.out.gain.value = 0;
+        var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400;
+        var dl = c.createDelay(); dl.delayTime.value = 0.38; var fb = c.createGain(); fb.gain.value = 0.32;
+        this.bus = c.createGain(); this.bus.connect(lp); lp.connect(this.out); lp.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(this.out);
+        this.out.connect(c.destination);
+      }
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      return true;
+    } catch (e) { return false; }
+  };
+  Music.prototype.target = function () { return this.on ? (this.ducked ? 0.012 : 0.045) * this.level * 2 : 0; };
+  Music.prototype.apply = function () { if (!this.ctx) return; var g = this.out.gain, t = this.ctx.currentTime; g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(this.target(), t + (this.ducked ? 0.3 : 1.2)); };
+  var CHORDS = [[48, 55, 64, 71], [45, 52, 60, 67], [41, 48, 57, 64], [43, 50, 59, 65]]; // Cmaj7, Am7, Fmaj7, G7 (soft)
+  Music.prototype.playBar = function () {
+    var c = this.ctx; if (!c || !this.on) return;
+    var t = c.currentTime + 0.05, notes = CHORDS[this.bar % CHORDS.length], len = 4.2, bus = this.bus; this.bar++;
+    notes.forEach(function (n, k) {
+      var f = 440 * Math.pow(2, (n - 69) / 12), o = c.createOscillator(), g = c.createGain();
+      o.type = k === 0 ? 'sine' : 'triangle'; o.frequency.value = f; o.detune.value = (k % 2 ? 4 : -4);
+      g.gain.setValueAtTime(0, t + k * 0.06); g.gain.linearRampToValueAtTime(k === 0 ? 0.5 : 0.22, t + k * 0.06 + 0.9); g.gain.linearRampToValueAtTime(0, t + len);
+      o.connect(g); g.connect(bus); o.start(t + k * 0.06); o.stop(t + len + 0.1);
+    });
+    // a gentle high note now and then
+    if (this.bar % 2 === 0) { var o2 = c.createOscillator(), g2 = c.createGain(), m = notes[2 + (this.bar / 2) % 2] + 12; o2.type = 'sine'; o2.frequency.value = 440 * Math.pow(2, (m - 69) / 12); g2.gain.setValueAtTime(0, t + 1.6); g2.gain.linearRampToValueAtTime(0.12, t + 1.8); g2.gain.exponentialRampToValueAtTime(0.0005, t + 3.8); o2.connect(g2); g2.connect(bus); o2.start(t + 1.6); o2.stop(t + 4); }
+  };
+  Music.prototype.start = function () {
+    if (!this.prime()) return false;
+    if (this.on) return true;
+    var self = this; this.on = true; this.apply(); this.playBar();
+    this.timer = setInterval(function () { self.playBar(); }, 4000);
+    return true;
+  };
+  Music.prototype.stop = function () { this.on = false; clearInterval(this.timer); this.timer = null; this.apply(); };
+  Music.prototype.setLevel = function (v) { this.level = Math.max(0.1, Math.min(1, v)); this.apply(); };
+  Music.prototype.duck = function (yes) { yes = !!yes; if (yes === this.ducked) return; this.ducked = yes; this.apply(); };
 
   /* ---------- keeping the screen on ---------- */
   function Awake(onState) { this.lock = null; this.want = false; this.onState = onState; var self = this; document.addEventListener('visibilitychange', function () { if (self.want && document.visibilityState === 'visible') self.grab(); }); }
@@ -1682,7 +1791,7 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
   Awake.prototype.start = function () { this.want = true; return this.grab(); };
   Awake.prototype.stop = function () { this.want = false; if (this.lock) { try { this.lock.release(); } catch (e) {} } this.lock = null; };
 
-  root.GKVoice = { unlock: unlock, DeviceVoice: DeviceVoice, AzureVoice: AzureVoice, deviceVoices: deviceVoices, bestDeviceVoice: bestDeviceVoice, canListen: canListen, Listener: Listener, Awake: Awake };
+  root.GKVoice = { unlock: unlock, DeviceVoice: DeviceVoice, AzureVoice: AzureVoice, deviceVoices: deviceVoices, bestDeviceVoice: bestDeviceVoice, canListen: canListen, Listener: Listener, Music: Music, Awake: Awake };
 })(window);
 
 /* GaF Kitchen photos: kept on this phone (IndexedDB) and in your private Supabase table, so they reach your other devices. */
@@ -1782,7 +1891,8 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
   var engine = new window.GKSync.Engine({ storage: localStorage, config: cfg, fetch: function (u, o) { return fetch(u, o); }, onData: function (r, why) { var n = route().name; if (why === 'signout' || why === 'signin' || why === 'signup' || why === 'link' || ((n === 'list' || n === 'r') && !ui.sheet)) render(); }, onStatus: function () { syncBadge(); } });
   var photos = new window.GKPhotos.Store(engine);
   var SKEY = 'gaf-kitchen-settings';
-  var settings = Object.assign({ voice: 'auto', deviceVoice: '', rate: -5, mode: 'chef', listen: true }, (function () { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+  var settings = Object.assign({ voice: 'auto', deviceVoice: '', rate: -5, mode: 'chef', listen: true, music: false, musicLevel: 0.5 }, (function () { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch (e) { return {}; } })());
+  var music = V.Music ? new V.Music() : null;
   function saveSettings() { localStorage.setItem(SKEY, JSON.stringify(settings)); }
   var ui = { q: '', section: '', auth: 'in', draft: null, draftPhotos: [], sheet: null, ttsInfo: null, toastT: null, share: null, gallery: {} };
 
@@ -1965,12 +2075,12 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
       '<button class="btn primary huge" data-act="cookstart">Start cooking</button></div>' +
       '<p class="cook-msg" id="cookMsg" role="status" aria-live="polite"></p>' +
       '<div class="cook-ctrls"><button class="btn ctl" data-act="c" data-v="back">‹ Back</button><button class="btn ctl" data-act="c" data-v="toggle" id="playBtn">Pause</button><button class="btn ctl" data-act="c" data-v="repeat">Repeat</button><button class="btn ctl primary" data-act="c" data-v="next">Next ›</button></div>' +
-      '<div class="cook-more"><button class="btn small" data-act="c" data-v="sentence">Say that again</button><button class="btn small" data-act="c" data-v="ingredients">Ingredients</button><button class="btn small" data-act="shop">Shopping list</button><button class="btn small" data-act="c" data-v="listen" id="micBtn">Mic</button><button class="btn small" data-act="cookhelp">What can I say?</button></div>' +
+      '<div class="cook-more"><button class="btn small" data-act="c" data-v="sentence">Say that again</button><button class="btn small" data-act="c" data-v="ingredients">Ingredients</button><button class="btn small" data-act="shop">Shopping list</button><button class="btn small" data-act="c" data-v="listen" id="micBtn">Mic</button><button class="btn small" data-act="c" data-v="music" id="musicBtn">Music off</button><button class="btn small" data-act="cookhelp">What can I say?</button></div>' +
       '<div id="cookHelp" class="cook-help" hidden>' + helpHTML() + '</div></section>';
   }
   function helpHTML() {
     return '<ul><li><b>Next</b> or <b>Done</b>: the next step</li><li><b>Pause</b> or <b>Stop</b>, then <b>Continue</b> or <b>Please continue</b></li><li><b>Repeat</b>: the whole step again</li><li><b>Say that again</b> or <b>Repeat last sentence</b></li><li><b>Repeat last section</b></li><li><b>Repeat the last minute</b>, or <b>last two minutes</b>, <b>three minutes</b>…</li>' +
-      '<li><b>How much cream?</b> (any ingredient)</li><li><b>Add cream to my shopping list</b></li><li><b>Boring mode</b> or <b>Less personality</b>; <b>Chef\'s mode</b> to bring her back</li><li><b>Go to step 4</b>, <b>Back</b>, <b>Start again</b>, <b>Where am I?</b></li><li><b>Stop cooking</b> to finish</li></ul>';
+      '<li><b>How much cream?</b> (any ingredient)</li><li><b>Add cream to my shopping list</b></li><li><b>Boring mode</b> or <b>Less personality</b>; <b>Chef\'s mode</b> to bring her back</li><li><b>Go to step 4</b>, <b>Back</b>, <b>Start again</b>, <b>Where am I?</b></li><li><b>Music on</b>, <b>Music off</b>, <b>Quieter music</b>, <b>Louder music</b></li><li><b>Main menu</b> (or <b>Go home</b>) for all your recipes; <b>Stop cooking</b> to go back to this recipe</li></ul><p class="small">Under the status line you can see what the app heard, with a tick when it was a command.</p>';
   }
   function makeVoice() {
     var useAzure = settings.voice === 'azure' || (settings.voice === 'auto' && ui.ttsInfo && ui.ttsInfo.ready);
@@ -1986,20 +2096,33 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     var voice = makeVoice();
     var s = new Cook.Session({ recipe: r, voice: voice, mode: settings.mode,
       addToList: function (name) { return window.GKGrocery.addItems(function (fn) { return engine.call(fn); }, [name]).then(function (res) { return { added: res.added.length > 0, already: res.already.length > 0 }; }); },
-      onChange: function () { paintCook(); }, onExit: function () { go('r/' + encodeURIComponent(r.id)); } });
-    cook = { recipe: r, s: s, voice: voice, started: false, listen: null, mic: 'off', awake: null, screen: '', heard: '' };
+      onChange: function () { paintCook(); }, onExit: function () { go('r/' + encodeURIComponent(r.id)); },
+      onHome: function () { go(''); }, onMusic: function (a) { musicCmd(a, true); } });
+    cook = { recipe: r, s: s, voice: voice, started: false, listen: null, mic: 'off', micWhy: '', awake: null, screen: '', heard: '', heardWhat: '' };
     cook.awake = new V.Awake(function (st) { cook && (cook.screen = st); paintCook(); });
     if (V.canListen()) {
       cook.listen = new V.Listener({
-        onPhrase: function (t) { cook.heard = t; var c = s.hear(t); if (!c) paintCook(); },
-        quick: function (t) { var c = Cook.parse(t); if (c && /^(pause|next|continue|repeat)$/.test(c.cmd) && t.trim().split(/\s+/).length <= 2) { if (s.hear(t)) { cook.heard = t; return true; } } return false; },
-        onHeard: function (t) { cook.heard = t; var h = $('#heard'); if (h) h.textContent = '“' + t + '”'; },
-        onState: function (st) { if (cook) { cook.mic = st; paintCook(); } }
+        onPhrase: function (t) { if (!cook) return; cook.heard = t; var c = s.hear(t); if (!cook) return; cook.heardWhat = c ? cmdName(c) : 'not a command'; paintCook(); },
+        quick: function (t) { var c = Cook.parse(t); if (c && /^(pause|next|continue|repeat)$/.test(c.cmd) && t.trim().split(/\s+/).length <= 2) { if (s.hear(t)) { if (cook) { cook.heard = t; cook.heardWhat = cmdName(c); paintCook(); } return true; } } return false; },
+        onHeard: function (t) { if (!cook) return; cook.heard = t; cook.heardWhat = ''; var h = $('#heard'); if (h) h.textContent = 'Heard: “' + t + '”'; },
+        onState: function (st, why) { if (cook) { cook.mic = st; cook.micWhy = why || ''; paintCook(); } }
       });
     }
   }
+  var CMD_NAMES = { pause: 'Paused', 'continue': 'Continue', next: 'Next', back: 'Back', repeat: 'Repeat', sentence: 'Say that again', section: 'Repeat section', minutes: 'Repeat minutes', howmuch: 'How much', mode: 'Mode', add: 'Shopping list', 'goto': 'Go to step', restart: 'Start again', ingredients: 'Ingredients', where: 'Where am I', help: 'Help', exit: 'Stop cooking', home: 'Main menu', music: 'Music' };
+  function cmdName(c) { return CMD_NAMES[c.cmd] || c.cmd; }
+  /* Background music: a is on/off/up/down/toggle. fromVoice: there was no tap, so on iPhone it may need one. */
+  function musicCmd(a, fromVoice) {
+    if (!music) { cookMsg('This browser cannot play the background music.'); return; }
+    if (a === 'toggle') a = music.on ? 'off' : 'on';
+    if (a === 'on') { if (music.start()) { settings.music = true; cookMsg(fromVoice && music.ctx && music.ctx.state === 'suspended' ? 'Music is on, but the phone wants a tap first: tap Music.' : 'Background music on.'); } else cookMsg('The music could not start. Tap Music to try again.'); }
+    else if (a === 'off') { music.stop(); settings.music = false; cookMsg('Background music off.'); }
+    else if (a === 'down' || a === 'up') { settings.musicLevel = Math.max(0.1, Math.min(1, Math.round((settings.musicLevel + (a === 'up' ? 0.2 : -0.2)) * 10) / 10)); music.setLevel(settings.musicLevel); if (!music.on && a === 'up') music.start(); cookMsg('Music volume ' + Math.round(settings.musicLevel * 10) + ' of 10.'); }
+    saveSettings(); paintCook();
+  }
   function stopCooking() {
     if (!cook) return;
+    if (music) music.stop();
     cook.s.stop(); if (cook.listen) cook.listen.stop(); if (cook.awake) cook.awake.stop(); cook = null; ui.fellBack = false;
   }
   function cookMsg(m) { var el = $('#cookMsg'); if (el) el.textContent = m; }
@@ -2008,11 +2131,17 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     var st = cook.s.state(), step = st.step;
     $('#modeBtn').textContent = st.mode === 'chef' ? 'Chef\'s mode' : 'Boring mode';
     $('#modeBtn').className = 'btn small mode ' + st.mode;
-    var mic = !V.canListen() ? 'Voice commands not available in this browser: use the buttons' : cook.mic === 'listening' || cook.mic === 'restarting' ? '● Listening' : cook.mic === 'blocked' ? 'Microphone blocked: allow it for this site in Settings' : cook.mic === 'failed' ? 'Listening stopped: tap Mic' : 'Mic off';
+    var MIC = { starting: 'Starting the mic…', listening: '● Listening', restarting: '● Listening', hearing: '● Hearing you…',
+      busy: 'Mic busy, retrying. Is a call or another app using the microphone?', needtap: 'Listening paused: tap Mic to carry on',
+      blocked: 'Microphone blocked: allow the microphone and speech recognition for this site', failed: 'Listening stopped' + (cook.micWhy ? ' (' + cook.micWhy + ')' : '') + ': tap Mic to try again', off: 'Mic off' };
+    var mic = !V.canListen() ? 'Voice commands not available in this browser: use the buttons' : (MIC[cook.mic] || 'Mic off');
+    var live = /^(listening|restarting|hearing)$/.test(cook.mic), warn = /^(busy|needtap|blocked|failed)$/.test(cook.mic);
+    if (music) music.duck(st.status === 'speaking' || st.status === 'aside');
     var scr = cook.screen === 'on' ? 'Screen staying on' : cook.screen === 'unsupported' || cook.screen === 'refused' ? 'Screen may sleep: set Auto-Lock to Never while cooking' : cook.screen === 'released' ? 'Screen lock released: tap to keep it on' : '';
     var vName = cook.voice.kind === 'azure' ? 'Chef\'s voice' : 'Phone voice';
-    $('#cookStatus').innerHTML = '<span class="pill ' + (cook.mic === 'listening' || cook.mic === 'restarting' ? 'live' : '') + '">' + esc(mic) + '</span>' + (scr ? '<span class="pill">' + esc(scr) + '</span>' : '') + '<span class="pill">' + esc(vName) + '</span><span class="heard" id="heard">' + (cook.heard ? '“' + esc(cook.heard) + '”' : '') + '</span>';
+    $('#cookStatus').innerHTML = '<span class="pill ' + (live ? 'live' : warn ? 'warn' : '') + '">' + esc(mic) + '</span>' + (scr ? '<span class="pill">' + esc(scr) + '</span>' : '') + '<span class="pill">' + esc(vName) + '</span>' + (music && music.on ? '<span class="pill">♪ Music</span>' : '') + '<span class="heard" id="heard">' + (cook.heard ? 'Heard: “' + esc(cook.heard) + '”' + (cook.heardWhat ? (cook.heardWhat === 'not a command' ? ' · not a command' : ' ✓ ' + esc(cook.heardWhat)) : '') : (live ? 'Say “next” when you are ready' : '')) + '</span>';
     $('#micBtn').textContent = cook.listen && cook.listen.on ? 'Mic on' : 'Mic off';
+    var mb = $('#musicBtn'); if (mb) mb.textContent = music && music.on ? 'Music on' : 'Music off';
     if (!cook.started) return;
     var statusWord = { speaking: 'Reading', aside: 'Reading', waiting: 'Say next or done', paused: 'Paused: say continue', done: 'Finished', idle: '' }[st.status] || '';
     var body = step.kind === 'ingredients' ? '<ul class="c-ing">' + step.show.split('\n').map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul>' : paras(step.show);
@@ -2024,6 +2153,7 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
   function startCook() {
     V.unlock();
     cook.started = true; cook.awake.start();
+    if (music) { music.prime(); music.setLevel(settings.musicLevel); if (settings.music) music.start(); } // this tap lets the phone play music later
     if (cook.listen && settings.listen) cook.listen.start();
     cook.s.start(); paintCook();
   }
@@ -2039,6 +2169,8 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
       '<label>Speed <input id="rate" type="range" min="-30" max="20" step="5" value="' + settings.rate + '"></label>' +
       '<label>Start in<select id="modeSel"><option value="chef"' + (settings.mode === 'chef' ? ' selected' : '') + '>Chef\'s mode (a little humour)</option><option value="boring"' + (settings.mode === 'boring' ? ' selected' : '') + '>Boring mode (just the recipe)</option></select></label>' +
       '<label class="inline"><input type="checkbox" id="listenChk"' + (settings.listen ? ' checked' : '') + '> Listen for spoken commands while cooking</label>' +
+      '<label class="inline"><input type="checkbox" id="musicChk"' + (settings.music ? ' checked' : '') + '> Quiet background music while cooking (it dips while the voice speaks)</label>' +
+      '<label>Music volume <input id="musicLevel" type="range" min="0.1" max="1" step="0.1" value="' + settings.musicLevel + '"></label>' +
       '<button class="btn" data-act="testvoice">Test the voice</button>' +
       '<h2>Grocery Grabber</h2><p class="hint">Items go to the shopping list of the Grocery Grabber account with this same email.</p><button class="btn" data-act="testgg">Check the connection</button><p id="ggState" class="msg"></p>' +
       '<h2>Recipes you have shared</h2><div id="shares" class="hint">Loading…</div>' +
@@ -2231,7 +2363,8 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     V.unlock();
     var s = cook.s, st = s.state().status;
     if (v === 'toggle') { if (st === 'speaking' || st === 'aside') s.pause(); else s.resume(); }
-    else if (v === 'listen') { if (!cook.listen) { toast('This browser cannot listen for commands. Use the buttons.'); return; } if (cook.listen.on) { cook.listen.stop(); settings.listen = false; } else { cook.listen.start(); settings.listen = true; } saveSettings(); }
+    else if (v === 'listen') { if (!cook.listen) { toast('This browser cannot listen for commands. Use the buttons.'); return; } if (cook.listen.on && !/^(busy|failed|needtap)$/.test(cook.mic)) { cook.listen.stop(); settings.listen = false; } else { cook.listen.stop(); cook.listen.start(); settings.listen = true; } saveSettings(); }
+    else if (v === 'music') { musicCmd('toggle'); }
     else s.run({ cmd: v });
     paintCook();
   }
@@ -2265,6 +2398,8 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     if (t.id === 'rate') { settings.rate = +t.value; saveSettings(); }
     if (t.id === 'modeSel') { settings.mode = t.value; saveSettings(); }
     if (t.id === 'listenChk') { settings.listen = t.checked; saveSettings(); }
+    if (t.id === 'musicChk') { settings.music = t.checked; saveSettings(); }
+    if (t.id === 'musicLevel') { settings.musicLevel = +t.value; saveSettings(); if (music) music.setLevel(settings.musicLevel); }
   });
   // drag and drop, and pasting a picture, onto a recipe
   document.addEventListener('dragover', function (ev) { if (ev.target.closest && ev.target.closest('[data-drop]')) { ev.preventDefault(); ev.target.closest('[data-drop]').classList.add('over'); } });
