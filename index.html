@@ -1921,6 +1921,7 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
     else if (r.name === 'settings') { main.innerHTML = settingsView(); loadSettingsBits(); }
     else main.innerHTML = listView();
     if (r.name === 'r') hydratePhotos();
+    if (r.name === 'list' || main.querySelector('img[data-thumb]')) hydrateThumbs();
     if (r.name === 'cook') hydrateCook();
     syncBadge();
     window.scrollTo(0, 0);
@@ -1958,7 +1959,7 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
       body = K.grouped(shown).map(function (g) {
         return '<h2 class="sec">' + esc(g.section) + ' <span class="count">' + g.list.length + '</span></h2><ul class="rlist">' + g.list.map(function (r) {
           var ph = r.photos[0];
-          return '<li><a href="#r/' + encodeURIComponent(r.id) + '">' + (ph ? '<img class="thumb" data-photo="' + esc(ph.id) + '" alt="">' : '<span class="thumb none" aria-hidden="true">' + esc(r.title.charAt(0)) + '</span>') +
+          return '<li><a href="#r/' + encodeURIComponent(r.id) + '">' + (ph ? '<img class="thumb" data-thumb="' + esc(ph.id) + '" data-letter="' + esc(r.title.charAt(0)) + '"' + (thumbs[ph.id] ? ' src="' + thumbs[ph.id] + '"' : '') + ' alt="">' : '<span class="thumb none" aria-hidden="true">' + esc(r.title.charAt(0)) + '</span>') +
             '<span class="rl-main"><span class="rl-title">' + esc(r.title) + '</span>' + (r.tags.length ? '<span class="rl-tags">' + esc(r.tags.join(' · ')) + '</span>' : '') + '</span></a></li>';
         }).join('') + '</ul>';
       }).join('') || '<p class="hint">Nothing matches "' + esc(ui.q) + '".</p>';
@@ -2016,6 +2017,28 @@ ul.small { font-size: .9rem; padding-left: 1.1rem; }
       '<article class="wrap card">' + cardBody(r) + '</article>' +
       '<div class="actions"><button class="btn" data-act="shop">Add ingredients to shopping list</button><a class="btn" href="#edit/' + encodeURIComponent(r.id) + '">Edit recipe</a><button class="btn" data-act="share">Share</button><button class="btn danger" data-act="delete">Delete</button></div>' +
       '<input type="file" id="photoPick" accept="image/*" multiple hidden>';
+  }
+  /* Recipe list thumbnails: a small copy of each recipe's first photo, made once and kept in memory. */
+  var thumbs = {}, thumbWait = {};
+  function thumbFor(id) {
+    if (thumbs[id]) return Promise.resolve(thumbs[id]);
+    if (thumbWait[id]) return thumbWait[id];
+    thumbWait[id] = photos.get(id).then(function (d) {
+      if (!d) return null;
+      return window.GKPhotos.shrink(d, 180, 0.8).catch(function () { return d; });
+    }).then(function (t) { delete thumbWait[id]; if (t) thumbs[id] = t; return t; }, function () { delete thumbWait[id]; return null; });
+    return thumbWait[id];
+  }
+  function hydrateThumbs() {
+    $$('img[data-thumb]').forEach(function (img) {
+      var id = img.getAttribute('data-thumb');
+      if (thumbs[id]) { img.src = thumbs[id]; return; }
+      thumbFor(id).then(function (t) {
+        if (t) { img.src = t; return; }
+        var s = document.createElement('span'); s.className = 'thumb none'; s.setAttribute('aria-hidden', 'true'); s.textContent = img.getAttribute('data-letter') || '';
+        if (img.parentNode) img.parentNode.replaceChild(s, img);
+      });
+    });
   }
   function hydratePhotos() {
     $$('img[data-photo]').forEach(function (img) {
